@@ -5,11 +5,11 @@
 PANEL_USER="admin"        # 面板登录用户名
 PANEL_PASS="admin"        # 面板登录密码
 
-# 是否同时生成 VLESS+Reality 节点: 0=只生成 VMESS(默认), 1=同时生成 VMESS 和 VLESS
-# 两种开启方式任选其一:
-#   1) 直接把下面的值改为 1
-#   2) 运行脚本时带上参数: bash vmess.sh vless  (或 --vless)
-VLESS_ON=0
+# 是否同时生成 VLESS+Reality 节点: 1=同时生成 VMESS 和 VLESS(默认, 订阅包含 2 个不同协议节点), 0=只生成 VMESS
+# 如需临时关闭 VLESS，任选其一:
+#   1) 直接把下面的值改为 0
+#   2) 运行脚本时带上参数: bash vmess.sh --no-vless  (或 no-vless)
+VLESS_ON=1
 
 # 面板 HTTPS 证书方式: 0=使用 x-ui 官方 Let's Encrypt IP 证书(默认, 自动续期, 需 80 端口可达),
 #                      1=使用 openssl 自签名证书(浏览器会告警, 适合 80 端口被占/受限的环境)
@@ -44,6 +44,9 @@ for arg in "$@"; do
         vless|--vless|-vless)
             VLESS_ON=1
             ;;
+        no-vless|--no-vless)
+            VLESS_ON=0
+            ;;
         openssl|--openssl)
             OPENSSL_ON=1
             ;;
@@ -51,6 +54,7 @@ for arg in "$@"; do
 done
 
 # 校验模式参数，防止拼写错误导致走入意外分支
+case "$VLESS_ON" in 0|1) ;; *) echo "❌ 严重错误: VLESS_ON 只能是 0 或 1"; exit 1 ;; esac
 case "$CHECK_PANEL_MODE" in 0|1) ;; *) echo "❌ 严重错误: CHECK_PANEL_MODE 只能是 0 或 1"; exit 1 ;; esac
 case "$INBOUND_MODE" in 0|1) ;; *) echo "❌ 严重错误: INBOUND_MODE 只能是 0 或 1"; exit 1 ;; esac
 
@@ -87,7 +91,15 @@ fi
 
 NODE_PORT=$(pick_free_port 50000)
 VLESS_PORT=""
-[ "$VLESS_ON" = "1" ] && VLESS_PORT=$(pick_free_port 30000)   # VLESS+Reality 节点端口
+if [ "$VLESS_ON" = "1" ]; then
+    # 避免 VLESS 端口与面板端口、VMESS 端口或订阅端口冲突
+    for _ in $(seq 1 20); do
+        VLESS_PORT=$(pick_free_port 30000)
+        if [ "$VLESS_PORT" != "$RANDOM_PANEL_PORT" ] && [ "$VLESS_PORT" != "$NODE_PORT" ] && [ "$VLESS_PORT" != "$SUB_PORT" ]; then
+            break
+        fi
+    done
+fi
 
 
 echo "===================================================="
@@ -632,19 +644,34 @@ sleep 5
 
 # 节点自检：确认 xray 已在节点端口监听（节点能否使用的直接判据）。
 # 未监听则再重启一次并复查，仍失败才提示人工介入。
-node_port_listening() {
-    ss -tln 2>/dev/null | awk '{print $4}' | grep -q ":${NODE_PORT}\$"
+port_listening() {
+    ss -tln 2>/dev/null | awk '{print $4}' | grep -q ":${1}\$"
 }
-if ! node_port_listening; then
-    echo "⚠️  节点端口 ${NODE_PORT} 暂未监听，正在重启 x-ui 重试..."
+all_nodes_listening() {
+    port_listening "$NODE_PORT" || return 1
+    if [ "$VLESS_ENABLED" = "1" ]; then
+        port_listening "$VLESS_PORT" || return 1
+    fi
+    return 0
+}
+if ! all_nodes_listening; then
+    echo "⚠️  节点端口暂未全部监听，正在重启 x-ui 重试..."
     systemctl restart x-ui
     sleep 5
 fi
-if node_port_listening; then
-    echo "✅ 节点自检通过: xray 已在端口 ${NODE_PORT} 监听"
+if port_listening "$NODE_PORT"; then
+    echo "✅ VMESS 节点自检通过: xray 已在端口 ${NODE_PORT} 监听"
 else
-    echo "❌ 严重错误: 节点端口 ${NODE_PORT} 未在监听，xray 未正确加载节点配置！"
+    echo "❌ 严重错误: VMESS 节点端口 ${NODE_PORT} 未在监听，xray 未正确加载节点配置！"
     echo "   请登录面板将该入站关闭再开启一次，或执行 journalctl -u x-ui -n 50 查看错误日志。"
+fi
+if [ "$VLESS_ENABLED" = "1" ]; then
+    if port_listening "$VLESS_PORT"; then
+        echo "✅ VLESS 节点自检通过: xray 已在端口 ${VLESS_PORT} 监听"
+    else
+        echo "❌ 严重错误: VLESS 节点端口 ${VLESS_PORT} 未在监听，xray 未正确加载 VLESS 配置！"
+        echo "   请登录面板将该入站关闭再开启一次，或执行 journalctl -u x-ui -n 50 查看错误日志。"
+    fi
 fi
 
 # 7. 读取真实配置及二次确认
@@ -681,11 +708,24 @@ SUB_URL="${SUB_SCHEME}://${PUBLIC_IP}:${SUB_PORT}/sub/${SUB_ID}"
 CLASH_SUB_URL="${SUB_SCHEME}://${PUBLIC_IP}:${SUB_PORT}/clash/${SUB_ID}"
 JSON_SUB_URL="${SUB_SCHEME}://${PUBLIC_IP}:${SUB_PORT}/json/${SUB_ID}"
 
-# 本机自检订阅服务：确认端口在监听且 URL 返回 200
+# 本机自检订阅服务：确认端口在监听、URL 返回 200，并校验订阅中包含的节点数量
 sleep 2
-SUB_HTTP_CODE=$(curl -sk -o /dev/null -w "%{http_code}" --max-time 5 "${SUB_SCHEME}://127.0.0.1:${SUB_PORT}/sub/${SUB_ID}")
+SUB_BODY_FILE=$(mktemp)
+SUB_HTTP_CODE=$(curl -sk -o "$SUB_BODY_FILE" -w "%{http_code}" --max-time 5 "${SUB_SCHEME}://127.0.0.1:${SUB_PORT}/sub/${SUB_ID}")
 if [ "$SUB_HTTP_CODE" = "200" ]; then
-    echo "✅ Base64 订阅自检通过 (端口 ${SUB_PORT})"
+    SUB_DECODED=$(base64 -d "$SUB_BODY_FILE" 2>/dev/null || cat "$SUB_BODY_FILE")
+    SUB_VMESS_COUNT=$(echo "$SUB_DECODED" | grep -c '^vmess://' || true)
+    SUB_VLESS_COUNT=$(echo "$SUB_DECODED" | grep -c '^vless://' || true)
+    SUB_TOTAL_COUNT=$((SUB_VMESS_COUNT + SUB_VLESS_COUNT))
+    if [ "$VLESS_ENABLED" = "1" ]; then
+        if [ "$SUB_VMESS_COUNT" -ge 1 ] && [ "$SUB_VLESS_COUNT" -ge 1 ]; then
+            echo "✅ Base64 订阅自检通过 (端口 ${SUB_PORT}，已包含 ${SUB_TOTAL_COUNT} 个节点: VMESS ${SUB_VMESS_COUNT} + VLESS ${SUB_VLESS_COUNT})"
+        else
+            echo "⚠️  Base64 订阅返回 200，但节点数量异常 (VMESS: ${SUB_VMESS_COUNT}, VLESS: ${SUB_VLESS_COUNT})，请登录面板检查两个节点的 subId 是否一致。"
+        fi
+    else
+        echo "✅ Base64 订阅自检通过 (端口 ${SUB_PORT}，包含 ${SUB_TOTAL_COUNT} 个节点)"
+    fi
 else
     echo "⚠️  警告: Base64 订阅本机自检失败 (HTTP ${SUB_HTTP_CODE:-无响应})。"
     if ! ss -tln 2>/dev/null | awk '{print $4}' | grep -q ":${SUB_PORT}\$"; then
@@ -695,6 +735,7 @@ else
         echo "   端口在监听但返回异常，请登录面板检查 订阅设置。"
     fi
 fi
+rm -f "$SUB_BODY_FILE"
 # Clash/Mihomo 订阅自检
 CLASH_HTTP_CODE=$(curl -sk -o /dev/null -w "%{http_code}" --max-time 5 "${SUB_SCHEME}://127.0.0.1:${SUB_PORT}/clash/${SUB_ID}")
 if [ "$CLASH_HTTP_CODE" = "200" ]; then
@@ -733,6 +774,9 @@ if [ "$VLESS_ENABLED" = "1" ]; then
     echo "----------------------------------------------------"
 fi
 echo "📡 【通用订阅链接 (Base64, 通用客户端)】"
+if [ "$VLESS_ENABLED" = "1" ]; then
+    echo "▶ 包含节点: VMESS + VLESS (Reality) 共 2 个不同协议节点"
+fi
 echo -e "\033[36m$SUB_URL\033[0m"
 echo "----------------------------------------------------"
 echo "📡 【Clash / Mihomo 订阅链接 (YAML)】"
