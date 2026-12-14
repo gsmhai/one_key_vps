@@ -162,6 +162,23 @@ else
     firewall-cmd --reload > /dev/null 2>&1
 fi
 
+# 兼容 Oracle Cloud (OCI) 等云镜像: 默认会在 iptables INPUT 链中预置
+# `REJECT --reject-with icmp-host-prohibited`，排在 ufw 链之前导致除 22 外所有端口被拦。
+if command -v iptables >/dev/null 2>&1; then
+    OCI_REJECT_CLEANED=0
+    while iptables -C INPUT -j REJECT --reject-with icmp-host-prohibited 2>/dev/null; do
+        iptables -D INPUT -j REJECT --reject-with icmp-host-prohibited 2>/dev/null || break
+        OCI_REJECT_CLEANED=1
+    done
+    if [ -f /etc/iptables/rules.v4 ] && grep -q "icmp-host-prohibited" /etc/iptables/rules.v4 2>/dev/null; then
+        sed -i '/-A INPUT .*icmp-host-prohibited/d' /etc/iptables/rules.v4 2>/dev/null || true
+        OCI_REJECT_CLEANED=1
+    fi
+    if [ "$OCI_REJECT_CLEANED" = "1" ]; then
+        echo "✅ 已自动清理云镜像默认 iptables REJECT 拦截规则（避免屏蔽防火墙放行端口）"
+    fi
+fi
+
 # 3. 执行安装脚本（官方非交互模式，不再使用 expect）
 # 3x-ui 官方 install.sh 支持 XUI_NONINTERACTIVE=1 + 环境变量直接指定
 # 账号/密码/端口，不依赖菜单序号和提示语措辞，版本更新不会失效。
