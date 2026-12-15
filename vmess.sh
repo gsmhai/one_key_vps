@@ -92,9 +92,9 @@ fi
 NODE_PORT=$(pick_free_port 50000)
 VLESS_PORT=""
 if [ "$VLESS_ON" = "1" ]; then
-    # 避免 VLESS 端口与面板端口、VMESS 端口或订阅端口冲突
+    # VLESS 同样使用 50000~59999 端口段，并避免与面板端口、VMESS 端口或订阅端口冲突
     for _ in $(seq 1 20); do
-        VLESS_PORT=$(pick_free_port 30000)
+        VLESS_PORT=$(pick_free_port 50000)
         if [ "$VLESS_PORT" != "$RANDOM_PANEL_PORT" ] && [ "$VLESS_PORT" != "$NODE_PORT" ] && [ "$VLESS_PORT" != "$SUB_PORT" ]; then
             break
         fi
