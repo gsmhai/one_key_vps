@@ -1,5 +1,11 @@
 #!/bin/bash
 
+# 强制使用 bash 执行：$RANDOM 是 bash 专有变量，若被 sh/dash 执行会恒为空，
+# 导致随机端口退化成固定的 50000。检测到非 bash 时用 bash 重新执行本脚本。
+if [ -z "${BASH_VERSION:-}" ]; then
+    exec bash "$0" "$@"
+fi
+
 # ==================================================================
 # ！！！请在这里修改为你自己想要的面板用户名和密码！！！
 PANEL_USER="admin"        # 面板登录用户名
@@ -64,17 +70,33 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+# 生成 0~9999 的随机数。不依赖 bash 专有的 $RANDOM，改用 /dev/urandom，
+# 这样即使脚本被 sh/dash 执行也能正常随机（旧实现在 dash 下恒为 0，端口退化成 base 值）。
+random_10000() {
+    local n
+    if [ -r /dev/urandom ]; then
+        # 从 /dev/urandom 读 2 字节无符号整数，取模映射到 0~9999
+        n=$(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -d ' \n')
+    fi
+    if [ -z "$n" ]; then
+        # 极端兜底：urandom 不可用时使用纳秒时间戳，同样避开 $RANDOM
+        n=$(date +%N 2>/dev/null | sed 's/^0*//')
+    fi
+    [ -z "$n" ] && n=1
+    echo $(( n % 10000 ))
+}
+
 # 随机选取一个未被占用的端口（起始值 + 0~9999）
 pick_free_port() {
     local base=$1 port i
     for i in $(seq 1 20); do
-        port=$((RANDOM % 10000 + base))
+        port=$(( $(random_10000) + base ))
         if ! ss -tln 2>/dev/null | awk '{print $4}' | grep -q ":${port}\$"; then
             echo "$port"
             return
         fi
     done
-    echo "$((base + RANDOM % 10000))"
+    echo "$(( $(random_10000) + base ))"
 }
 
 if [ "$PANEL_PORT" = "0" ] || [ -z "$PANEL_PORT" ]; then
