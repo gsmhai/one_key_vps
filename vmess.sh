@@ -404,6 +404,31 @@ set_setting "subJsonURI" ""
 set_setting "subClashURI" ""
 # 启用 Clash/Mihomo 订阅（3x-ui v2.4.5+ 原生支持，面板默认关闭，必须显式开启）
 set_setting "subClashEnable" "true"
+# 启用 Clash/Mihomo 自定义分流规则：局域网/国内/兜底直连，常见海外站点走 PROXY
+set_setting "subClashEnableRouting" "true"
+CLASH_RULES='rules:
+  - GEOIP,private,DIRECT,no-resolve
+  - GEOSITE,cn,DIRECT
+  - GEOSITE,openai,PROXY
+  - GEOSITE,anthropic,PROXY
+  - GEOSITE,google,PROXY
+  - GEOSITE,youtube,PROXY
+  - GEOSITE,github,PROXY
+  - GEOSITE,telegram,PROXY
+  - GEOSITE,twitter,PROXY
+  - GEOSITE,facebook,PROXY
+  - GEOSITE,instagram,PROXY
+  - GEOSITE,tiktok,PROXY
+  - GEOSITE,netflix,PROXY
+  - GEOSITE,disney,PROXY
+  - GEOSITE,spotify,PROXY
+  - GEOSITE,discord,PROXY
+  - GEOSITE,gfw,PROXY
+  - GEOSITE,geolocation-!cn,PROXY
+  - GEOIP,telegram,PROXY,no-resolve
+  - GEOIP,cn,DIRECT,no-resolve
+  - MATCH,DIRECT'
+set_setting "subClashRules" "$CLASH_RULES"
 # 启用 JSON 订阅（适用于 sing-box 等客户端）
 set_setting "subJsonEnable" "true"
 
